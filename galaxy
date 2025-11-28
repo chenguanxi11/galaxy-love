@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>3D 星系手势交互 (WebXR)</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Three.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- MediaPipe Hands & Camera Utils -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050510; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; -webkit-tap-highlight-color: transparent; }
+        #canvas-container { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1; }
+        
+        /* Glassmorphism UI */
+        .glass-panel {
+            background: rgba(20, 20, 35, 0.6);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 4px 30px rgba(0, 0, 0, 0.5);
+            border-radius: 16px;
+            color: white;
+            transition: all 0.3s ease;
+        }
+
+        .input-video {
+            transform: scaleX(-1); /* Mirror effect */
+            width: 120px; /* Smaller on mobile */
+            height: 90px;
+            object-fit: cover;
+            border-radius: 12px;
+            border: 2px solid rgba(255,255,255,0.2);
+        }
+
+        /* Custom Scrollbar */
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.2); border-radius: 3px; }
+
+        .planet-btn.active {
+            background: linear-gradient(90deg, #6366f1, #8b5cf6);
+            border-color: #a78bfa;
+        }
+
+        /* Overlay Screens */
+        #loading, #start-screen, #error-screen {
+            position: fixed; inset: 0; z-index: 50;
+            background: #000; color: #fff;
+            display: flex; flex-direction: column;
+            align-items: center; justify-content: center;
+            text-align: center;
+            padding: 20px;
+        }
+        
+        #loading, #error-screen { display: none; }
+
+        .loader {
+            width: 48px; height: 48px;
+            border: 5px solid #FFF;
+            border-bottom-color: transparent;
+            border-radius: 50%;
+            animation: rotation 1s linear infinite;
+            margin-bottom: 20px;
+        }
+        
+        @keyframes rotation { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+
+        /* Pulse animation for start button */
+        .pulse-btn {
+            box-shadow: 0 0 0 0 rgba(139, 92, 246, 0.7);
+            animation: pulse-purple 2s infinite;
+        }
+        
+        @keyframes pulse-purple {
+            0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(139, 92, 246, 0.7); }
+            70% { transform: scale(1); box-shadow: 0 0 0 10px rgba(139, 92, 246, 0); }
+            100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(139, 92, 246, 0); }
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Start Screen (Required for Mobile Browsers) -->
+    <div id="start-screen">
+        <h1 class="text-3xl font-bold mb-2 bg-clip-text text-transparent bg-gradient-to-r from-blue-400 to-purple-400">
+            星系粒子交互
+        </h1>
+        <p class="text-gray-400 mb-8 max-w-xs">使用手势控制3D星系<br>张合双手缩放，比"1"触发彩蛋</p>
+        
+        <button id="start-btn" class="pulse-btn bg-gradient-to-r from-indigo-500 to-purple-600 text-white px-8 py-3 rounded-full font-bold text-lg tracking-wide transition transform active:scale-95">
+            启动体验
+        </button>
+        <p class="text-xs text-gray-500 mt-4">需要摄像头权限 | 推荐使用 Chrome/Safari</p>
+    </div>
+
+    <!-- Loading Screen -->
+    <div id="loading">
+        <div class="loader"></div>
+        <p class="text-lg tracking-wider">正在加载 AI 模型...</p>
+        <p class="text-sm text-gray-400 mt-2">请允许摄像头访问</p>
+    </div>
+
+    <!-- Error Screen -->
+    <div id="error-screen">
+        <div class="text-red-400 text-5xl mb-4">⚠️</div>
+        <p class="text-lg font-bold">无法启动</p>
+        <p id="error-msg" class="text-sm text-gray-400 mt-2 max-w-xs">请检查摄像头权限，并确保通过 HTTPS 访问。</p>
+        <button onclick="location.reload()" class="mt-6 px-4 py-2 bg-gray-800 rounded-lg text-sm">重试</button>
+    </div>
+
+    <!-- 3D Canvas -->
+    <div id="canvas-container"></div>
+
+    <!-- UI Overlay -->
+    <div class="absolute top-4 left-4 z-20 flex flex-col gap-4 max-w-[90vw]">
+        <!-- Video Preview -->
+        <div class="glass-panel p-2 w-max">
+            <video id="input_video" class="input-video" playsinline muted></video>
+            <div id="fps-counter" class="text-[10px] text-center mt-1 text-gray-400">初始化中...</div>
+        </div>
+
+        <!-- Controls (Collapsible on mobile maybe, but kept simple here) -->
+        <div class="glass-panel p-4 w-60 transform origin-top-left scale-90 sm:scale-100">
+            <div class="flex justify-between items-center mb-3">
+                <h1 class="text-lg font-bold text-white">控制台</h1>
+                <div id="status-dot" class="w-2 h-2 rounded-full bg-red-500"></div>
+            </div>
+
+            <div class="space-y-3">
+                <!-- Planets -->
+                <div>
+                    <label class="text-[10px] text-gray-400 uppercase tracking-widest mb-1 block">选择天体</label>
+                    <div class="grid grid-cols-2 gap-1.5">
+                        <button onclick="setPlanet('saturn')" id="btn-saturn" class="planet-btn active px-2 py-1.5 rounded text-xs bg-white/5">土星</button>
+                        <button onclick="setPlanet('jupiter')" id="btn-jupiter" class="planet-btn px-2 py-1.5 rounded text-xs bg-white/5">木星</button>
+                        <button onclick="setPlanet('mars')" id="btn-mars" class="planet-btn px-2 py-1.5 rounded text-xs bg-white/5">火星</button>
+                        <button onclick="setPlanet('uranus')" id="btn-uranus" class="planet-btn px-2 py-1.5 rounded text-xs bg-white/5">天王星</button>
+                    </div>
+                </div>
+
+                <!-- Color -->
+                <div>
+                    <label class="text-[10px] text-gray-400 uppercase tracking-widest mb-1 block">粒子颜色</label>
+                    <div class="flex items-center gap-2">
+                        <input type="color" id="colorPicker" value="#ffffff" class="w-6 h-6 rounded border-0 bg-transparent">
+                        <span id="status-text" class="text-xs text-green-400 font-mono truncate">等待手势...</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Fullscreen Button -->
+    <button onclick="toggleFullScreen()" class="absolute bottom-6 right-6 z-20 glass-panel p-3 hover:bg-white/20 transition rounded-full active:scale-90">
+        <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 4l-5-5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
+        </svg>
+    </button>
+
+    <script>
+        // --- 全局配置 ---
+        // 移动端适当降低粒子数以保证流畅度
+        const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+        const PARTICLE_COUNT = isMobile ? 12000 : 18000;
+        
+        const CANVAS_WIDTH = 200;
+        const CANVAS_HEIGHT = 100;
+        
+        let scene, camera, renderer, particles;
+        let targetPositions = [];
+        let currentMode = 'planet';
+        let baseColor = new THREE.Color(0xffffff);
+        let handScaleFactor = 1.0;
+        let isGestureOne = false;
+        let lastVideoTime = -1;
+        
+        const PLANETS = {
+            saturn: { color: 0xeead6f, size: 10, rings: true, ringColor: 0x9c8c74 },
+            jupiter: { color: 0xc99039, size: 12, rings: false },
+            mars: { color: 0xc1440e, size: 8, rings: false },
+            uranus: { color: 0x4fd0e7, size: 9, rings: true, ringColor: 0xffffff }
+        };
+        let currentPlanet = 'saturn';
+
+        // --- App Entry Point ---
+        document.getElementById('start-btn').addEventListener('click', async () => {
+            document.getElementById('start-screen').style.display = 'none';
+            document.getElementById('loading').style.display = 'flex';
+            
+            try {
+                initThree();
+                await startCamera();
+            } catch (e) {
+                console.error(e);
+                showError("初始化失败: " + e.message);
+            }
+        });
+
+        function showError(msg) {
+            document.getElementById('loading').style.display = 'none';
+            document.getElementById('error-screen').style.display = 'flex';
+            document.getElementById('error-msg').innerText = msg;
+        }
+
+        // --- 1. Three.js ---
+        function initThree() {
+            const container = document.getElementById('canvas-container');
+            
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x050510, 0.02);
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = isMobile ? 35 : 30; // 移动端视角稍微拉远
+
+            renderer = new THREE.WebGLRenderer({ antialias: !isMobile, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); // 限制像素比以提高性能
+            container.appendChild(renderer.domElement);
+
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+            scene.add(ambientLight);
+            
+            createParticleSystem();
+            createStars();
+
+            window.addEventListener('resize', onWindowResize, false);
+            
+            document.getElementById('colorPicker').addEventListener('input', (e) => {
+                baseColor.set(e.target.value);
+                updateParticlesColor();
+            });
+
+            animate();
+        }
+
+        function createParticleSystem() {
+            const geometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(PARTICLE_COUNT * 3);
+            const colors = new Float32Array(PARTICLE_COUNT * 3);
+            targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                positions[i * 3] = (Math.random() - 0.5) * 100;
+                positions[i * 3 + 1] = (Math.random() - 0.5) * 100;
+                positions[i * 3 + 2] = (Math.random() - 0.5) * 100;
+                colors[i * 3] = 1; colors[i * 3 + 1] = 1; colors[i * 3 + 2] = 1;
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+            const sprite = new THREE.TextureLoader().load('https://threejs.org/examples/textures/sprites/disc.png');
+
+            const material = new THREE.PointsMaterial({
+                size: isMobile ? 0.4 : 0.3, // 移动端粒子稍微大一点
+                map: sprite,
+                vertexColors: true,
+                transparent: true,
+                alphaTest: 0.1,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false // 提高性能
+            });
+
+            particles = new THREE.Points(geometry, material);
+            scene.add(particles);
+            generatePlanetShape(currentPlanet);
+        }
+
+        // --- Algorithms (Planet & Text) ---
+        function generatePlanetShape(planetKey) {
+            const config = PLANETS[planetKey];
+            const positions = targetPositions;
+            const pColor = new THREE.Color(config.color);
+            const rColor = config.rings ? new THREE.Color(config.ringColor) : new THREE.Color(0xffffff);
+            const colors = particles.geometry.attributes.color.array;
+
+            let idx = 0;
+            const bodyCount = config.rings ? Math.floor(PARTICLE_COUNT * 0.7) : PARTICLE_COUNT;
+
+            for (let i = 0; i < bodyCount; i++) {
+                const phi = Math.acos(-1 + (2 * i) / bodyCount);
+                const theta = Math.sqrt(bodyCount * Math.PI) * phi;
+                const r = config.size * (0.95 + Math.random() * 0.1);
+
+                positions[idx * 3] = r * Math.cos(theta) * Math.sin(phi);
+                positions[idx * 3 + 1] = r * Math.sin(theta) * Math.sin(phi);
+                positions[idx * 3 + 2] = r * Math.cos(phi);
+
+                colors[idx * 3] = pColor.r * (0.8 + Math.random() * 0.4);
+                colors[idx * 3 + 1] = pColor.g * (0.8 + Math.random() * 0.4);
+                colors[idx * 3 + 2] = pColor.b * (0.8 + Math.random() * 0.4);
+                idx++;
+            }
+
+            if (config.rings) {
+                const ringCount = PARTICLE_COUNT - bodyCount;
+                for (let i = 0; i < ringCount; i++) {
+                    const angle = Math.random() * Math.PI * 2;
+                    const r = config.size * 1.4 + Math.random() * config.size;
+                    
+                    const x = r * Math.cos(angle);
+                    const y = (Math.random() - 0.5) * 0.5;
+                    const z = r * Math.sin(angle);
+                    
+                    const tilt = 0.4;
+                    positions[idx * 3] = x * Math.cos(tilt) - y * Math.sin(tilt);
+                    positions[idx * 3 + 1] = x * Math.sin(tilt) + y * Math.cos(tilt);
+                    positions[idx * 3 + 2] = z;
+
+                    colors[idx * 3] = rColor.r; colors[idx * 3 + 1] = rColor.g; colors[idx * 3 + 2] = rColor.b;
+                    idx++;
+                }
+            } else {
+                for (; idx < PARTICLE_COUNT; idx++) {
+                     positions[idx * 3] = 0; positions[idx * 3 + 1] = 0; positions[idx * 3 + 2] = 0;
+                }
+            }
+            particles.geometry.attributes.color.needsUpdate = true;
+        }
+
+        function generateTextShape() {
+            const canvas = document.createElement('canvas');
+            canvas.width = CANVAS_WIDTH;
+            canvas.height = CANVAS_HEIGHT;
+            const ctx = canvas.getContext('2d');
+
+            ctx.fillStyle = '#000000';
+            ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+            ctx.fillStyle = '#ffffff';
+            // 简单的字体回退机制
+            ctx.font = 'bold 24px -apple-system, BlinkMacSystemFont, "Microsoft YaHei", sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('包包爱晶晶', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2);
+
+            const data = ctx.getImageData(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT).data;
+            const validPoints = [];
+            
+            for (let y = 0; y < CANVAS_HEIGHT; y += 2) {
+                for (let x = 0; x < CANVAS_WIDTH; x += 2) {
+                    if (data[(y * CANVAS_WIDTH + x) * 4] > 128) {
+                        validPoints.push({
+                            x: (x - CANVAS_WIDTH / 2) * 0.3,
+                            y: -(y - CANVAS_HEIGHT / 2) * 0.3,
+                            z: 0
+                        });
+                    }
+                }
+            }
+
+            const positions = targetPositions;
+            const colors = particles.geometry.attributes.color.array;
+            const pink = new THREE.Color(0xff69b4);
+
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                if (i < validPoints.length) {
+                    const p = validPoints[i];
+                    positions[i * 3] = p.x;
+                    positions[i * 3 + 1] = p.y;
+                    positions[i * 3 + 2] = p.z;
+                    colors[i * 3] = pink.r; colors[i * 3 + 1] = pink.g; colors[i * 3 + 2] = pink.b;
+                } else {
+                    const angle = Math.random() * Math.PI * 2;
+                    const r = 15 + Math.random() * 5;
+                    positions[i * 3] = r * Math.cos(angle);
+                    positions[i * 3 + 1] = r * Math.sin(angle);
+                    positions[i * 3 + 2] = (Math.random() - 0.5) * 5;
+                    colors[i * 3] = pink.r * 0.3; colors[i * 3 + 1] = pink.g * 0.3; colors[i * 3 + 2] = pink.b * 0.3;
+                }
+            }
+            particles.geometry.attributes.color.needsUpdate = true;
+        }
+
+        // --- Helpers ---
+        function createStars() {
+            const starGeo = new THREE.BufferGeometry();
+            const starCount = 1000;
+            const starPos = new Float32Array(starCount * 3);
+            for(let i=0; i<starCount*3; i++) starPos[i] = (Math.random() - 0.5) * 400;
+            starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+            const starMat = new THREE.PointsMaterial({color: 0xffffff, size: 0.2, transparent: true, opacity: 0.6});
+            scene.add(new THREE.Points(starGeo, starMat));
+        }
+
+        function setPlanet(name) {
+            currentPlanet = name;
+            currentMode = 'planet';
+            document.querySelectorAll('.planet-btn').forEach(btn => btn.classList.remove('active', 'bg-gradient-to-r'));
+            document.getElementById(`btn-${name}`).classList.add('active');
+            if (!isGestureOne) generatePlanetShape(name);
+        }
+
+        function updateParticlesColor() {
+            particles.material.color.set(baseColor);
+        }
+
+        function toggleFullScreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.log(err));
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- MediaPipe & Camera ---
+        async function startCamera() {
+            const videoElement = document.getElementById('input_video');
+            const statusText = document.getElementById('status-text');
+            const statusDot = document.getElementById('status-dot');
+            const fpsCounter = document.getElementById('fps-counter');
+
+            const hands = new Hands({locateFile: (file) => {
+                return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+            }});
+
+            hands.setOptions({
+                maxNumHands: 1,
+                modelComplexity: isMobile ? 0 : 1, // 移动端降低模型复杂度
+                minDetectionConfidence: 0.5,
+                minTrackingConfidence: 0.5
+            });
+
+            hands.onResults((results) => {
+                document.getElementById('loading').style.display = 'none';
+                statusDot.className = "w-2 h-2 rounded-full bg-green-500 shadow-[0_0_10px_rgba(34,197,94,0.8)]";
+                fpsCounter.innerText = "运行中";
+
+                if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                    const landmarks = results.multiHandLandmarks[0];
+                    
+                    const thumbTip = landmarks[4];
+                    const indexTip = landmarks[8];
+                    const distance = Math.sqrt(
+                        Math.pow(thumbTip.x - indexTip.x, 2) + 
+                        Math.pow(thumbTip.y - indexTip.y, 2)
+                    );
+                    
+                    const rawScale = THREE.MathUtils.mapLinear(distance, 0.05, 0.3, 0.5, 2.5);
+                    handScaleFactor = THREE.MathUtils.lerp(handScaleFactor, rawScale, 0.1);
+
+                    // 竖起食指检测 (调整判断逻辑以适应不同角度)
+                    const isIndexUp = landmarks[8].y < landmarks[6].y;
+                    const isMiddleDown = landmarks[12].y > landmarks[10].y;
+                    const isRingDown = landmarks[16].y > landmarks[14].y;
+                    
+                    if (isIndexUp && isMiddleDown && isRingDown) {
+                        if (!isGestureOne) {
+                            isGestureOne = true;
+                            currentMode = 'text';
+                            statusText.innerText = "彩蛋触发!";
+                            statusText.className = "text-xs text-pink-400 font-bold font-mono truncate";
+                            generateTextShape();
+                        }
+                    } else {
+                        if (isGestureOne) {
+                            isGestureOne = false;
+                            currentMode = 'planet';
+                            statusText.innerText = "张合控制中";
+                            statusText.className = "text-xs text-green-400 font-mono truncate";
+                            generatePlanetShape(currentPlanet);
+                        } else {
+                            statusText.innerText = "张合控制中";
+                        }
+                    }
+                } else {
+                    handScaleFactor = THREE.MathUtils.lerp(handScaleFactor, 1.0, 0.05);
+                    statusText.innerText = "寻找手部...";
+                    statusText.className = "text-xs text-gray-500 font-mono truncate";
+                    statusDot.className = "w-2 h-2 rounded-full bg-yellow-500";
+                }
+            });
+
+            // 初始化摄像头
+            const cameraUtils = new Camera(videoElement, {
+                onFrame: async () => {
+                    await hands.send({image: videoElement});
+                },
+                width: isMobile ? 480 : 640, // 降低分辨率以提高移动端性能
+                height: isMobile ? 360 : 480,
+                facingMode: 'user' // 强制前置摄像头
+            });
+
+            await cameraUtils.start();
+        }
+
+        // --- Loop ---
+        let time = 0;
+        function animate() {
+            requestAnimationFrame(animate);
+            time += 0.005;
+
+            const positions = particles.geometry.attributes.position.array;
+            
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i * 3;
+                // Lerp buffer optimized
+                positions[i3] += (targetPositions[i3] - positions[i3]) * 0.08;
+                positions[i3 + 1] += (targetPositions[i3 + 1] - positions[i3 + 1]) * 0.08;
+                positions[i3 + 2] += (targetPositions[i3 + 2] - positions[i3 + 2]) * 0.08;
+            }
+            
+            particles.geometry.attributes.position.needsUpdate = true;
+            particles.rotation.y += 0.002;
+            particles.scale.setScalar(THREE.MathUtils.lerp(particles.scale.x, handScaleFactor, 0.1));
+
+            renderer.render(scene, camera);
+        }
+    </script>
+</body>
+</html>
